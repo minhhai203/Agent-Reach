@@ -630,6 +630,19 @@ def _student_week(
                 platform, channel, _runs_for(runs, student, platform), monday, needed_after
             )
 
+    account = con.execute("SELECT * FROM facebook_accounts WHERE student_id=?", (student["id"],)).fetchone()
+    facebook_rows = []
+    if account:
+        facebook_rows = con.execute(
+            "SELECT * FROM facebook_items WHERE student_id=? AND group_id=? AND profile_id=? "
+            "AND published_date>=? AND published_date<=? ORDER BY published_date,id",
+            (student["id"], account["group_id"], account["profile_id"], monday.isoformat(), end_day.isoformat()),
+        ).fetchall()
+        count += len(facebook_rows)
+        by_source["facebook"] = len(facebook_rows)
+        platforms["facebook"] = {"channel_url": f"https://www.facebook.com/groups/{account['group_id']}/",
+                                 "coverage": "unknown", "reason": "partial_coverage", "segments": []}
+
     reasons: list[str] = []
     unknown = [p for p, info in platforms.items() if info["coverage"] == "unknown"]
     lower = [p for p, info in platforms.items() if info["coverage"] == "lower_bound"]
@@ -669,7 +682,9 @@ def _student_week(
                 "countable": bool(row["countable"]),
             }
             for row in rows
-        ],
+        ] + [{"platform": "facebook", "url": row["url"], "title": "",
+              "published_date": row["published_date"], "source": "facebook", "countable": True,
+              "kind": row["kind"]} for row in facebook_rows],
     }
 
 
@@ -763,6 +778,16 @@ def sync_status(con: sqlite3.Connection) -> list[dict]:
                 "error": latest["error"] if latest else "",
                 "last_success_at": success["finished_at"] if success else "",
             })
+        account = con.execute("SELECT * FROM facebook_accounts WHERE student_id=?", (student["id"],)).fetchone()
+        if account:
+            latest = con.execute("SELECT * FROM facebook_runs WHERE student_id=? AND group_id=? AND profile_id=? ORDER BY id DESC LIMIT 1",
+                                 (student["id"], account["group_id"], account["profile_id"])).fetchone()
+            result.append({"student_id": student["id"], "code": student["code"], "name": student["name"],
+                "platform": "facebook", "channel_url": f"https://www.facebook.com/groups/{account['group_id']}/",
+                "synced": bool(latest), "collector": "opencli" if latest else "",
+                "status": latest["status"] if latest else "", "started_at": latest["finished_at"] if latest else "",
+                "finished_at": latest["finished_at"] if latest else "", "fetch_limit": 0, "fetched_count": 0,
+                "error": latest["error"] if latest else "", "last_success_at": ""})
     return result
 
 

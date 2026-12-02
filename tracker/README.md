@@ -1,6 +1,8 @@
 # video-tracker
 
-Theo dõi việc học viên đăng video TikTok/YouTube hằng tuần (tuần thứ Hai → Chủ nhật, giờ `Asia/Ho_Chi_Minh`). Dành cho một nhóm học viên và hai người theo dõi. Bản cũ (thử nghiệm một trang web) nằm ở `legacy/README.md`.
+Theo dõi việc học viên đăng video TikTok/YouTube và hoạt động chia sẻ video Facebook hằng tuần (tuần thứ Hai → Chủ nhật, giờ `Asia/Ho_Chi_Minh`): link từng video, lượt xem, thích, số bình luận và mức tăng theo ngày/tuần. Dành cho một nhóm học viên và hai người theo dõi. Bản cũ (thử nghiệm một trang web) nằm ở `legacy/README.md`.
+
+**Agent (Claude Code, Codex…) đọc `AGENTS.md` trước**: lệnh cho từng câu hỏi, dạng JSON, quy tắc diễn giải số liệu.
 
 ## Là gì / không là gì
 
@@ -20,8 +22,8 @@ Không là:
 | Hạng mục | Mức | Ghi chú |
 |---|---|---|
 | Test tự động | kiểm thử cục bộ | Chạy `python3 -m pytest -q`; test dùng DB tạm và mock, không gọi mạng thật |
-| Lịch sử chỉ số từng video | đã thử trên Mac | `yt-dlp` thu hai kênh thật, lưu ảnh chụp vào DB tạm; chênh lệch giữa các ngày/tuần đã kiểm bằng dữ liệu giả, chưa chờ qua ngày để kiểm thật |
-| Facebook / nhóm Facebook | mới khảo sát, **chưa hỗ trợ trong tracker** | Đã đọc thử nhóm công khai bằng trình duyệt đăng nhập; chưa kiểm chứng khả năng tự động thu thập đầy đủ bài, bình luận và chỉ số từng học viên. Xem mục Facebook bên dưới |
+| Lịch sử chỉ số từng video | đã chạy thật trên Mac (02/12/2026) | `sync` kênh công khai TikTok + YouTube vào DB tạm: `metrics` hiện link, lượt xem, thích, số bình luận từng video; `progress` đúng. Tăng trưởng (`change`) mới kiểm bằng dữ liệu giả, **chưa chờ qua ngày để kiểm thật**. TikTok trả số làm tròn (vd `1300000`) |
+| Facebook / nhóm Facebook | thử nghiệm, **chưa kiểm chứng chạy qua OpenCLI thật** | Đã đối chiếu phần nhóm hiển thị trong trình duyệt; test dùng dữ liệu giả. Chưa xác minh bridge OpenCLI hoặc độ phủ, lượt xem/Reel cần ghi tay khi giao diện có số. Xem mục Facebook bên dưới |
 | TikTok và YouTube qua yt-dlp, báo cáo text, CLI | đã chạy thật trên Mac trước bản sửa nghiệm thu | đồng bộ kênh thật, `progress`, `report`; chưa chạy lại kênh thật sau thay đổi quy tắc trạng thái |
 | yt-dlp từ VPS (16/11/2026) | chỉ thử tay bằng yt-dlp | TikTok đọc được; YouTube bị chặn "Sign in to confirm you're not a bot" → YouTube cần `collect-push` từ Mac hoặc `YOUTUBE_API_KEY`. Chưa chạy chính `tracker` trên VPS |
 | HTTP API và MCP qua HTTP | đã chạy thật trên Mac trước bản sửa nghiệm thu | `tracker serve` thật: kiểm ma trận token, `initialize`, `tools/list` (4 tool chỉ đọc), `tools/call week_progress`; chưa chạy lại server thật sau bản sửa |
@@ -100,30 +102,59 @@ lần đo hoặc chỉ số bị thiếu thì chênh lệch là thiếu dữ li�
 điều chỉnh số liệu. Nhiều lần đo trong một kỳ được lưu, phép so sánh dùng lần cuối. Hai lần nhận
 cùng video và thời điểm đến giây được coi là gửi lại, giữ ảnh chụp đầu tiên.
 
+**Cần đồng bộ ít nhất ở hai ngày (hoặc hai tuần) khác nhau** mới có chênh lệch; lần đầu luôn là thiếu dữ liệu.
+Bật `tracker serve --scheduler` (hoặc cron chạy `tracker sync`) để có số đo đều đặn.
+"Bình luận" là **số lượt bình luận**, công cụ không đọc nội dung bình luận.
+Tổng lượt xem, bình luận và mức tăng theo nền tảng trong tuần nằm trong báo cáo tuần (`report`, `report --json` → `metrics`).
+TikTok qua yt-dlp thường trả số làm tròn (vd `1300000`), nên tăng nhỏ có thể hiện 0 hoặc nhảy bậc.
+
 yt-dlp đọc số công khai, nền tảng có thể ẩn hoặc không trả từng trường; không cần API trả phí.
 Bộ thu YouTube Data API sẵn có hiện không lấy chỉ số, nên khi dùng đường đó các trường là thiếu
 dữ liệu. Ảnh chụp là số tích lũy tại lúc đo, không phải số lượt phát sinh kể từ ngày đăng.
 
-## Khảo sát Facebook
+## Facebook nhóm: thử nghiệm, độ phủ chưa xác nhận
 
-**Tracker hiện chưa hỗ trợ Facebook**: không nhận kênh hoặc nhóm Facebook, chưa đồng bộ hay tính
-trạng thái từ Facebook. Kết quả dưới đây là kiểm tra thủ công, không phải tính năng đã triển khai.
+Tính năng này đọc **phần hiện có trên tab nhóm** qua OpenCLI, không dùng API trả phí. Để dùng
+cần tự cài OpenCLI và kết nối browser bridge với Chrome đã đăng nhập Facebook. Mở nhóm và mở
+những bình luận muốn quan sát, rồi bind tab đang mở vào một phiên OpenCLI. Đường kết nối OpenCLI
+này hiện **chưa được kiểm chứng chạy thật**: lần thử bind trong 12 giây chưa kết nối được.
 
-- Ngày 18/11/2026, đã mở thử một nhóm công khai bằng Chrome đăng nhập. Trong nhóm có cả video
-  chia sẻ thành bài viết và link Reel được học viên đặt trong bình luận dưới bài giới thiệu.
-  Chỉ xem bài chính hoặc tab Video có thể bỏ sót link trong bình luận; chưa kiểm tra toàn bộ nhóm.
-- Với hai Reel mẫu của cùng một người, giao diện Facebook hiển thị lần lượt **330 và 379 lượt xem**,
-  **10 và 9 cảm xúc**, **7 và 2 bình luận**. Đây là số tại thời điểm kiểm tra; cảm xúc bao gồm
-  nhiều loại phản ứng, không đồng nghĩa toàn bộ là lượt Thích.
-- `yt-dlp` đọc được hai Reel riêng lẻ nhưng trả **105 lượt xem cho mỗi Reel**, không khớp số trên
-  giao diện tại lần kiểm tra; lượt thích và bình luận không được trả về. Chưa xác định nguyên nhân
-  chênh lệch, vì vậy chưa coi lượt xem từ đường này là đáng tin cho nhóm mẫu. `yt-dlp` báo
-  `Unsupported URL` khi thử đọc danh sách bài của nhóm.
-- OpenCLI 2.0.3 bản tạm có lệnh `facebook groups` để liệt kê nhóm và `facebook feed` cho bảng tin
-  chung. Lần thử `groups` trong môi trường tạm quá 25 giây không có kết quả; chưa chứng minh được
-  kết nối với phiên đăng nhập hoặc khả năng lấy đầy đủ bài/bình luận của nhóm qua OpenCLI.
-- Trước khi hỗ trợ tự động cần kiểm chứng độ phủ, liên kết bài/video với đúng học viên, khử trùng
-  và đối chiếu từng chỉ số. Nếu chưa đủ dữ liệu phải trả `insufficient_data`, không báo học viên thiếu bài.
+```bash
+# ID lấy từ URL nhóm /groups/ID/ và URL học viên /groups/ID/user/PROFILE_ID/
+tracker facebook-config S01 --group-id 1234 --profile-id 5678
+opencli browser bind --session fbgroup
+tracker facebook-sync S01 --session fbgroup
+tracker facebook-items S01
+tracker progress
+tracker metrics S01 --period day --count 7
+# Nếu có số trên giao diện, người theo dõi có thể ghi tay cho mục đã thấy:
+tracker facebook-observe S01 'https://www.facebook.com/reel/222' --views 330 --reactions 10 --comments 7
+tracker metrics S01 --period week --count 4
+# Bỏ cấu hình khi không muốn tính Facebook, vẫn giữ dữ liệu cũ
+tracker facebook-unconfigure S01
+```
+
+- Lưu ID nhóm và ID người chia sẻ do người theo dõi khai; không xác minh danh tính ngoài ID đó.
+  Chỉ ghi bài video trực tiếp và link Reel trong bình luận có ID người đăng/bình luận khớp.
+  Reel trong bình luận là **lượt chia sẻ**, chưa chứng minh học viên là chủ video.
+- Số trong `progress` cộng các mục khác nhau có ngày đọc được, gồm cả bài trực tiếp và Reel
+  chia sẻ. Ngày của Reel trong bình luận là **ngày chia sẻ**, không phải ngày đăng video. Nếu
+  cùng video vừa đăng bài vừa chia sẻ Reel, có thể bị tính hai mục; đây là số hoạt động quan sát
+  được, không phải số video duy nhất đã xác minh. Mục không biết ngày không cộng vào tuần. Chỉ nhận ngày khi trình duyệt đang ở UTC+7.
+- Chỉ đọc được phần feed và bình luận đang mở, không tự cuộn hoặc mở hết; giao diện có thể đổi.
+  Vì chưa chứng minh độ phủ, Facebook luôn làm trạng thái tuần là **chưa đủ dữ liệu**, kể cả
+  khi thấy nhiều hơn mục tiêu; không được kết luận học viên thiếu bài.
+- Lần quét có thể đọc số cảm xúc và bình luận của bài trực tiếp nếu hiện dưới dạng số nguyên;
+  chưa tự lấy lượt xem và số liệu của Reel. Ô không đọc được là `thiếu dữ liệu`, không phải 0.
+  Cảm xúc là tổng mọi phản ứng, không đồng nghĩa lượt thích. Không dùng lượt xem do yt-dlp trả
+  cho Facebook vì lần khảo sát trước không khớp giao diện.
+- `facebook-observe` ghi ảnh chụp **thủ công** cho một mục đã thấy, nguồn `manual`. Trường
+  không nhập được lưu thiếu, không kế thừa từ lần trước; nhập số liệu Reel phải xem chính Reel,
+  không lấy số cảm xúc/bình luận của bình luận chứa link. `metrics` so lần cuối của kỳ liền trước,
+  thiếu một trong hai lần đo thì thay đổi là thiếu dữ liệu.
+- `sync`/scheduler và `collect-push` hiện chỉ thu TikTok/YouTube; phải gọi `facebook-sync` riêng.
+  `progress`, `history`, `report`, `sync-status`, API/MCP đọc được kết quả Facebook đã lưu.
+  SQLite chứa liên kết và chỉ số học viên nên chỉ cấp quyền truy cập cho người theo dõi phù hợp.
 
 ## Bốn trạng thái
 
@@ -150,8 +181,9 @@ Chi tiết quy tắc:
 
 ## Báo cáo tuần
 
-`tracker report` tạo báo cáo cho tuần trước (`--week-offset -1`, mặc định), nhóm theo bốn trạng thái, mỗi học viên một dòng, kèm lý do ngắn nếu thiếu dữ liệu và dòng lưu ý cuối. Không có chữ "chưa đăng".
+`tracker report` tạo báo cáo cho tuần trước (`--week-offset -1`, mặc định; tuần hiện tại: `--week-offset 0`), nhóm theo bốn trạng thái, mỗi học viên một dòng, kèm lý do ngắn nếu thiếu dữ liệu và dòng lưu ý cuối. Không có chữ "chưa đăng".
 
+- **Lượt xem và bình luận:** sau bốn nhóm trạng thái có khối `📈 Lượt xem và bình luận`: mỗi nền tảng một dòng (tổng lượt xem và số bình luận tích lũy ở lần đo cuối tuần, kèm mức tăng so với lần đo cuối tuần trước), rồi mỗi học viên một dòng. Ví dụ: `TikTok: 2.700 xem (+1.300), 15 bình luận (+5) · 2/2 video có số đo, 1 có mốc tuần trước`. Mức tăng chỉ cộng video có số đo ở **cả hai tuần**; thiếu thì ghi `chưa có mốc tuần trước`, không ghi +0. Tuần đầu dùng công cụ luôn chưa có mức tăng. `report --json` có trường `metrics` (xem `docs/SPEC.md`, `metrics.week_summary`). Số liệu này không gửi cho AI.
 - **Không AI** (mặc định): văn bản xác định, không gọi dịch vụ ngoài.
 - **Có AI**: `TRACKER_AI=1` (hoặc `--ai`) cùng `OPENAI_API_KEY` và `TRACKER_OPENAI_MODEL`. Gửi tới OpenAI (`OPENAI_BASE_URL`) **chỉ mã học viên và số liệu**, không có tên, URL hay tiêu đề. AI chỉ được chọn các mã hành động hỗ trợ; chương trình hiển thị câu cố định tương ứng, không hiển thị câu do AI viết. Phản hồi tự do hoặc sai định dạng bị bỏ toàn bộ. AI lỗi hay thiếu cấu hình thì báo cáo vẫn tạo/gửi; lý do nằm trong `ai_note` của JSON (và được báo trên CLI khi dùng `--ai`).
 - **Báo cáo dài:** không cắt bớt học viên. Kênh chat (webhook, command, zalo_mod) nhận nhiều tin, mỗi tin ≤ 1800 ký tự, đánh dấu `(1/3)`, `(2/3)`…; gửi lỗi giữa chừng thì dừng và báo đã gửi mấy phần. Bảng `reports` lưu toàn văn.
@@ -266,6 +298,8 @@ Cấu hình compose: dữ liệu ở volume `tracker-data` (`/data`), cổng ch�
 - Chỉ một nhóm học viên (một cơ sở dữ liệu), không có nhiều giáo viên/nhiều nhóm.
 - Phụ thuộc yt-dlp không chính thức: có thể hỏng khi nền tảng đổi hoặc chặn IP.
 - Không xác minh chủ kênh; video đăng hai nền tảng tính là hai video.
+- Báo cáo tuần chỉ có tổng theo nền tảng và theo học viên; chi tiết từng video và theo ngày xem bằng `metrics`.
+- Không đọc nội dung bình luận, chỉ số lượt.
 
 ## Phát triển
 
@@ -274,4 +308,4 @@ cd tracker
 python3 -m pytest -q     # DB tạm, không gọi mạng
 ```
 
-Bố cục: `video_tracker/` (`config.py`, `db.py`, `urls.py`, `core.py`, `collect.py`, `report.py`, `deliver.py`, `mcp_server.py`, `http_api.py`, `scheduler.py`, `cli.py`), `tests/`, `docs/SPEC.md`, `legacy/` (bản thử nghiệm cũ, không sửa). Đặc tả đầy đủ và luật trạng thái: `docs/SPEC.md`.
+Bố cục: `video_tracker/` (`config.py`, `db.py`, `urls.py`, `core.py`, `collect.py`, `metrics.py`, `facebook.py`, `report.py`, `deliver.py`, `mcp_server.py`, `http_api.py`, `scheduler.py`, `cli.py`), `tests/`, `AGENTS.md`, `docs/SPEC.md`, `legacy/` (bản thử nghiệm cũ, không sửa). Đặc tả đầy đủ và luật trạng thái: `docs/SPEC.md`.

@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from video_tracker import collect, config, core, db, metrics, report
+from video_tracker import collect, config, core, db, facebook, metrics, report
 
 PLATFORMS = ("tiktok", "youtube")
 LOCAL_HOSTS = ("localhost", "127.0.0.1")
@@ -28,7 +28,7 @@ _STATUS_TITLES = {
     "insufficient_data": "Chưa đủ dữ liệu để kết luận",
 }
 _RUN_STATUS = {"ok": "ok", "partial": "một phần", "failed": "lỗi"}
-_PLATFORM_NAMES = {"tiktok": "TikTok", "youtube": "YouTube"}
+_PLATFORM_NAMES = {"tiktok": "TikTok", "youtube": "YouTube", "facebook": "Facebook"}
 
 
 # ---------------------------------------------------------------------------
@@ -262,19 +262,21 @@ def cmd_metrics(args, settings) -> int:
     _out("Thay đổi so với lần đo cuối của kỳ liền trước; thiếu số liệu thì không tính.")
     if not data["videos"]:
         _out("Chưa có video được ghi nhận.")
-    labels = {"view_count": "xem", "like_count": "thích", "comment_count": "bình luận"}
+    labels = {"view_count": "xem", "like_count": "thích", "reaction_count": "cảm xúc", "comment_count": "bình luận"}
     for video in data["videos"]:
-        _out(f"\n{video['platform']} {video['published_date']} {video['url']}")
+        kind = " (Reel chia sẻ trong bình luận; chưa xác minh chủ video)" if video.get("kind") == "comment_reel" else ""
+        _out(f"\n{video['platform']} {video['published_date'] or 'chưa rõ ngày'} {video['url']}{kind}")
         for item in video["periods"]:
             values = []
-            for field in metrics.FIELDS:
+            for field in item["values"]:
                 value, delta = item["values"][field], item["change"][field]
                 shown = str(value) if value is not None else "thiếu dữ liệu"
                 change = f"{delta:+d}" if delta is not None else "thiếu dữ liệu"
                 values.append(f"{labels[field]}: {shown} (thay đổi: {change})")
             _out(f"  {item['start']} → {item['end']}: " + "; ".join(values))
             _out(f"    kỳ trước: {item['baseline_at'] or 'thiếu dữ liệu'}; "
-                 f"lần đo: {item['observed_at'] or 'thiếu dữ liệu'}")
+                 f"lần đo: {item['observed_at'] or 'thiếu dữ liệu'}"
+                 + (f"; nguồn: {item['source']}" if item.get("source") else ""))
     return 0
 
 
@@ -305,6 +307,56 @@ def cmd_sync_status(args, settings) -> int:
     return 0
 
 
+
+def cmd_facebook_config(args, settings) -> int:
+    with _connection(settings) as con:
+        result = facebook.configure(con, args.ref, args.group_id, args.profile_id)
+    _emit_json(result) if args.json else _out(f"Đã gắn Facebook cho {result['student']}; độ phủ chưa đủ dữ liệu.")
+    return 0
+
+
+def cmd_facebook_unconfigure(args, settings) -> int:
+    with _connection(settings) as con:
+        facebook.unconfigure(con, args.ref)
+    _emit_json({"removed": True}) if args.json else _out("Đã ngừng theo dõi Facebook; lịch sử vẫn được lưu.")
+    return 0
+
+
+def cmd_facebook_sync(args, settings) -> int:
+    with _connection(settings) as con:
+        try:
+            result = facebook.sync(con, args.ref, args.session)
+        except ValueError as exc:
+            facebook.record_failure(con, args.ref, str(exc))
+            raise
+    _emit_json(result) if args.json else _out(f"{result['student']}: thấy {result['observed']} mục; {result['note']}")
+    return 0
+
+
+def cmd_facebook_items(args, settings) -> int:
+    with _connection(settings) as con:
+        rows = facebook.items(con, args.ref)
+    if args.json:
+        _emit_json({"items": rows, "coverage": "insufficient_data"})
+    else:
+        _out("Facebook: chưa đủ dữ liệu về độ phủ; Reel chia sẻ chưa xác minh chủ video.")
+        if not rows:
+            _out("Chưa quan sát được bài nào.")
+        for row in rows:
+            _out(f"{row['kind']} {row['published_date'] or 'chưa rõ ngày'} {row['url']}")
+            def show(key):
+                return str(row[key]) if row[key] is not None else "thiếu dữ liệu"
+            _out(f"  xem: {show('view_count')}; cảm xúc: {show('reaction_count')}; bình luận: {show('comment_count')}; nguồn: {row['source'] or 'thiếu dữ liệu'}")
+    return 0
+
+
+def cmd_facebook_observe(args, settings) -> int:
+    values = {"view_count": args.views, "reaction_count": args.reactions, "comment_count": args.comments}
+    with _connection(settings) as con:
+        facebook.observe(con, args.ref, args.url, values)
+    _emit_json({"recorded": True, "source": "manual"}) if args.json else _out("Đã lưu số liệu ghi tay; trường không nhập là thiếu dữ liệu.")
+    return 0
+
 # ---------------------------------------------------------------------------
 # Report
 # ---------------------------------------------------------------------------
@@ -332,7 +384,7 @@ def cmd_report(args, settings) -> int:
     with _connection(settings) as con:
         built = report.build_report(con, settings, args.week_offset, use_ai=True if args.ai else None)
     if args.json:
-        _emit_json({k: built[k] for k in ("week_start", "week_end", "text", "ai_used", "ai_note")})
+        _emit_json({k: built[k] for k in ("week_start", "week_end", "text", "ai_used", "ai_note", "metrics")})
     else:
         _out(built["text"])
     if args.ai and not built["ai_used"] and built["ai_note"]:
@@ -558,6 +610,28 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("sync", "đồng bộ video từ kênh", cmd_sync)
     p.add_argument("ref", nargs="?")
     p.add_argument("--platform", choices=PLATFORMS)
+
+    p = add("facebook-config", "gắn học viên với ID nhóm và ID Facebook", cmd_facebook_config)
+    p.add_argument("ref")
+    p.add_argument("--group-id", required=True)
+    p.add_argument("--profile-id", required=True)
+
+    p = add("facebook-unconfigure", "ngừng theo dõi Facebook, giữ lịch sử", cmd_facebook_unconfigure)
+    p.add_argument("ref")
+
+    p = add("facebook-sync", "đọc phần nhóm Facebook đang hiển thị qua OpenCLI", cmd_facebook_sync)
+    p.add_argument("ref")
+    p.add_argument("--session", required=True)
+
+    p = add("facebook-items", "xem bài và số liệu Facebook đã quan sát", cmd_facebook_items)
+    p.add_argument("ref")
+
+    p = add("facebook-observe", "ghi số liệu quan sát thủ công cho bài Facebook đã thấy", cmd_facebook_observe)
+    p.add_argument("ref")
+    p.add_argument("url")
+    p.add_argument("--views", type=int)
+    p.add_argument("--reactions", type=int)
+    p.add_argument("--comments", type=int)
 
     p = add("progress", "tiến độ tuần", cmd_progress)
     p.add_argument("--week-offset", type=int, default=0)

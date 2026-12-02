@@ -87,7 +87,49 @@ CREATE TABLE video_metric_snapshots(
 CREATE INDEX idx_metrics_video_time ON video_metric_snapshots(video_id, observed_at);
 """
 
-MIGRATIONS: list[str] = [SQL_V1, SQL_V2, SQL_V3, SQL_V4]
+SQL_V5 = """
+CREATE TABLE facebook_accounts (
+    student_id INTEGER PRIMARY KEY REFERENCES students(id),
+    group_id TEXT NOT NULL,
+    profile_id TEXT NOT NULL,
+    UNIQUE(group_id, profile_id)
+);
+CREATE TABLE facebook_runs (
+    id INTEGER PRIMARY KEY,
+    student_id INTEGER NOT NULL REFERENCES students(id),
+    group_id TEXT NOT NULL,
+    profile_id TEXT NOT NULL,
+    finished_at TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('partial', 'failed')),
+    error TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE facebook_items (
+    id INTEGER PRIMARY KEY,
+    student_id INTEGER NOT NULL REFERENCES students(id),
+    group_id TEXT NOT NULL,
+    profile_id TEXT NOT NULL,
+    item_key TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('post', 'comment_reel')),
+    url TEXT NOT NULL,
+    published_date TEXT,
+    UNIQUE(group_id, profile_id, item_key)
+);
+CREATE TABLE facebook_metric_snapshots (
+    id INTEGER PRIMARY KEY,
+    item_id INTEGER NOT NULL REFERENCES facebook_items(id),
+    run_id INTEGER REFERENCES facebook_runs(id) ON DELETE SET NULL,
+    observed_at TEXT NOT NULL,
+    view_count INTEGER CHECK(view_count IS NULL OR view_count >= 0),
+    reaction_count INTEGER CHECK(reaction_count IS NULL OR reaction_count >= 0),
+    comment_count INTEGER CHECK(comment_count IS NULL OR comment_count >= 0),
+    source TEXT NOT NULL DEFAULT 'browser' CHECK(source IN ('browser', 'manual')),
+    UNIQUE(item_id, observed_at)
+);
+CREATE INDEX idx_facebook_items_student ON facebook_items(student_id, group_id, profile_id, published_date);
+CREATE INDEX idx_facebook_metrics_item ON facebook_metric_snapshots(item_id, observed_at);
+"""
+
+MIGRATIONS: list[str] = [SQL_V1, SQL_V2, SQL_V3, SQL_V4, SQL_V5]
 
 
 def _statements(script: str) -> list[str]:

@@ -75,7 +75,7 @@ def test_v1_database_upgrades_in_place(tmp_path):
 
     con = db.connect(path)
     try:
-        assert con.execute("PRAGMA user_version").fetchone()[0] == 4 == len(db.MIGRATIONS)
+        assert con.execute("PRAGMA user_version").fetchone()[0] == 5 == len(db.MIGRATIONS)
         rows = con.execute("SELECT video_key, countable FROM videos").fetchall()
         assert [(r["video_key"], r["countable"]) for r in rows] == [("7000000000000000001", 1)]
         assert con.execute("SELECT name FROM students").fetchone()["name"] == "A"
