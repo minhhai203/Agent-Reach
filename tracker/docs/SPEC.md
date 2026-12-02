@@ -1,6 +1,6 @@
 # video-tracker — đặc tả (nguồn sự thật cho mọi module)
 
-Mục tiêu: 2 người theo dõi chung 1 nhóm học viên có đăng video TikTok/YouTube đều không.
+Mục tiêu: 2 người theo dõi chung học viên đăng video TikTok/YouTube và chia sẻ video trong nhóm Facebook.
 Chạy được local (Mac) và trên VPS (Docker). Python >= 3.10. Phụ thuộc: `mcp` (kéo theo starlette, uvicorn, httpx), `yt-dlp`. Không thêm dependency khác.
 
 Nguyên tắc bắt buộc:
@@ -29,6 +29,32 @@ tracker/
 ```
 
 Chạy test: `cd tracker && python3 -m pytest -q`.
+
+## Facebook nhóm (thử nghiệm)
+
+- Schema v5 thêm bảng `facebook_accounts`, `facebook_runs`, `facebook_items`,
+  `facebook_metric_snapshots`, không thay CHECK hoặc dữ liệu TikTok/YouTube. ID nhóm và profile
+  dạng số được người theo dõi khai; không tự chuyển lịch sử sang học viên khác. Xóa cấu hình
+  không xóa lịch sử; kết quả chỉ xét cấu hình hiện tại.
+- `facebook-sync REF --session` dùng OpenCLI có sẵn và browser bridge đã đăng nhập; chỉ chạy
+  JavaScript đọc DOM tab nhóm đang bind, không gửi thông tin đăng nhập hoặc gọi API trả phí.
+  Chỉ lấy video bài trực tiếp và link Reel trong bình luận từ profile khớp ID, khử trùng theo
+  loại và ID nội dung; không tự cuộn hoặc mở bình luận. Mỗi lần thu lưu `partial` hoặc `failed`.
+- Reel được xem là lượt chia sẻ của người bình luận, không mặc định là video do người đó tạo.
+  Ngày Reel lấy từ bình luận (ngày chia sẻ), ngày bài trực tiếp lấy ngày đầy đủ nếu hiển thị và trình duyệt đang ở UTC+7;
+  ngày không xác định không tính theo tuần. Hai loại là hai mục khác nhau, có thể trùng video.
+  Mặc dù tổng quan sát của tuần cộng cả hai loại, độ phủ Facebook luôn `unknown` và trạng thái
+  học viên `insufficient_data`, kể cả khi tổng đạt mục tiêu.
+- Lưu riêng `view_count`, `reaction_count`, `comment_count` nguyên không âm hoặc null.
+  `reaction_count` là tổng các cảm xúc, không phải `like_count`. Quét có thể lấy cảm xúc/bình luận
+  bài trực tiếp; lượt xem và chỉ số Reel hiện cần ghi tay bằng `facebook-observe` cho mục đã thấy.
+  Mỗi snapshot có nguồn `browser`/`manual` và thời điểm; trường chưa biết null, không kế thừa.
+  `metrics` tính thay đổi theo ngày/tuần VN từ hai ảnh chụp cuối của hai kỳ liên tiếp; thiếu một
+  trong hai số thì thay đổi null. `facebook-items` luôn hiển thị trường thiếu.
+- `facebook-unconfigure` xóa cấu hình hiện tại và giữ lịch sử; đổi cấu hình không dùng lại
+  quan sát từ profile/nhóm cũ. `sync`, scheduler, collect-push chưa tự chạy Facebook.
+- Tính năng OpenCLI chưa kiểm chứng end-to-end thật: bind thử quá 12 giây; kiểm thử tự động
+  dùng dữ liệu giả. Kết quả đọc thật phụ thuộc bridge và giao diện Facebook.
 
 ## config.py
 
@@ -251,13 +277,27 @@ hoặc một trường null ở một trong hai kỳ thì change trường đó 
 kỳ cũ hơn thay cho kỳ thiếu; số âm được giữ. Hai mốc đo hiển thị rõ, vì chênh lệch không nhất
 thiết trùng đúng ranh giới kỳ. Các video nhập tay chưa được thu thập có values/change null.
 
+`week_summary(con, students, week_offset=-1)` (dùng cho báo cáo tuần; `students` là danh sách học
+viên đang theo dõi từ `week_progress`) gọi `history(..., 'week', 1, -week_offset)` cho từng học viên
+và cộng theo nền tảng, trả `{"week_start","week_end","fields":["view_count","comment_count"],
+"platforms":{p: totals}, "students":[{"code","name","platforms":{p: totals}}]}`, với
+`totals = {"videos","measured","with_baseline","total":{f},"growth":{f},"total_known":{f},"growth_known":{f}}`.
+`total` = tổng số tích lũy ở lần đo cuối trong tuần; `growth` = tổng `change` chỉ của video có lần đo
+ở cả tuần đó và tuần liền trước; `*_known` là số video góp vào mỗi tổng. Video thiếu số không được
+tính như 0. Lần đo sau Chủ nhật của tuần báo cáo không được dùng. `week_offset > 0` → ValueError.
+
 ## report.py + deliver.py (agent C)
 
 ```python
 build_report(con, settings, week_offset=-1, use_ai=None, http_client=None) -> dict
    # {"week_start","week_end","text": <toàn văn, không cắt>, "parts": [<tin ≤1800 ký tự>…],
-   #  "ai_used": bool, "ai_note": str, "progress": <week_progress>}
-render_text(progress, commentary='') -> str; render_parts(progress, commentary='', limit=1800) -> list[str]
+   #  "ai_used": bool, "ai_note": str, "progress": <week_progress>, "metrics": <metrics.week_summary>}
+render_text(progress, commentary='', summary=None) -> str; render_parts(progress, commentary='', limit=1800, summary=None) -> list[str]
+metrics_lines(summary) -> list[str]   # khối "📈 Lượt xem và bình luận": mỗi nền tảng một dòng
+   # ("TikTok: 2.700 xem (+1.300), 15 bình luận (+5) · 2/2 video có số đo, 1 có mốc tuần trước"),
+   # rồi mỗi học viên có số đo một dòng "- Tên — …"; học viên chưa có số đo gộp một dòng đếm.
+   # Thiếu số → "thiếu dữ liệu"; chưa có mốc → "(chưa có mốc tuần trước)", không ghi +0.
+   # Khối nằm sau 4 nhóm trạng thái, trước nhận xét AI. Số liệu này KHÔNG gửi cho AI.
 filter_commentary(text, students) -> (commentary, note)
 anonymized_payload(progress) -> dict     # CHỈ: code, weekly_goal, count, unreadable_posts (số), status, coverage từng nền tảng, by_source. KHÔNG tên, URL, tiêu đề.
 ai_commentary(payload, settings, http_client=None) -> str   # POST {OPENAI_BASE_URL}/chat/completions, timeout 60s

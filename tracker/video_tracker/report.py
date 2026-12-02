@@ -9,7 +9,7 @@ import uuid
 
 import httpx
 
-from . import config, core
+from . import config, core, metrics
 from .deliver import deliver
 
 MAX_CHARS = 1800  # limit of ONE chat message; longer reports are split into parts
@@ -30,11 +30,12 @@ _GROUPS = (
     ("insufficient_data", "⚪ Chưa đủ dữ liệu để kết luận"),
 )
 
-_PLATFORM_NAMES = {"tiktok": "TikTok", "youtube": "YouTube"}
+_PLATFORM_NAMES = {"tiktok": "TikTok", "youtube": "YouTube", "facebook": "Facebook"}
 _REASON_TEXT = {
     "never_synced": "chưa đồng bộ lần nào",
     "last_sync_failed": "lần đồng bộ gần nhất lỗi",
     "stale": "dữ liệu đã cũ",
+    "partial_coverage": "chưa xác nhận độ phủ bài và bình luận",
 }
 
 SYSTEM_PROMPT = (
@@ -71,7 +72,66 @@ def _fmt_day(value: str) -> str:
     return f"{day}/{month}"
 
 
-def _blocks(progress: dict, commentary: str = "") -> list[tuple[str, list[str]]]:
+_PLATFORM_ORDER = ("tiktok", "youtube", "facebook")
+METRICS_TITLE = ("📈 Lượt xem và bình luận (số tích lũy ở lần đo cuối tuần; "
+                 "tăng = so với lần đo cuối tuần trước, chỉ tính video có đủ hai lần đo)")
+
+
+def _num(value: int) -> str:
+    return f"{value:,}".replace(",", ".")
+
+
+def _metric_text(totals: dict, field: str, label: str) -> str:
+    if not totals["total_known"][field]:
+        return f"{label}: thiếu dữ liệu"
+    text = f"{_num(totals['total'][field])} {label}"
+    if totals["growth_known"][field]:
+        growth = totals["growth"][field]
+        text += f" ({'+' if growth >= 0 else '-'}{_num(abs(growth))})"
+    else:
+        text += " (chưa có mốc tuần trước)"
+    return text
+
+
+def _platform_text(platform: str, totals: dict, coverage: bool) -> str:
+    name = _PLATFORM_NAMES.get(platform, platform)
+    if not totals["measured"]:
+        return f"{name}: chưa có số đo trong tuần ({totals['videos']} video)"
+    text = (f"{name}: {_metric_text(totals, 'view_count', 'xem')}, "
+            f"{_metric_text(totals, 'comment_count', 'bình luận')}")
+    if coverage:
+        text += (f" · {totals['measured']}/{totals['videos']} video có số đo, "
+                 f"{totals['with_baseline']} có mốc tuần trước")
+    return text
+
+
+def _ordered(platforms: dict) -> list[str]:
+    return sorted(platforms, key=lambda p: (_PLATFORM_ORDER.index(p) if p in _PLATFORM_ORDER else 99, p))
+
+
+def metrics_lines(summary: dict | None) -> list[str]:
+    """Report block for views/comments; [] when there is nothing to summarise."""
+    if not summary or not summary.get("students"):
+        return []
+    lines = [METRICS_TITLE]
+    if not summary["platforms"]:
+        return lines + ["Chưa có video nào được ghi nhận."]
+    lines += [_platform_text(p, summary["platforms"][p], True) for p in _ordered(summary["platforms"])]
+    unmeasured = 0
+    for student in summary["students"]:
+        mine = student["platforms"]
+        if not any(t["measured"] for t in mine.values()):
+            unmeasured += 1
+            continue
+        parts = [_platform_text(p, mine[p], False) for p in _ordered(mine)]
+        lines.append(f"- {student['name']} — " + "; ".join(parts))
+    if unmeasured:
+        lines.append(f"- {unmeasured} học viên chưa có số đo lượt xem trong tuần.")
+    return lines
+
+
+def _blocks(progress: dict, commentary: str = "",
+            summary: dict | None = None) -> list[tuple[str, list[str]]]:
     """Report as ordered blocks ``(continuation_title, lines)``; title '' = not repeatable."""
     header = (
         f"📊 Báo cáo đăng video tuần {_fmt_day(progress['week_start'])}–"
@@ -86,6 +146,9 @@ def _blocks(progress: dict, commentary: str = "") -> list[tuple[str, list[str]]]
         if members:
             blocks.append((f"{title} (tiếp)", [f"{title} ({len(members)})"]
                            + [_student_line(s) for s in members]))
+    block = metrics_lines(summary)
+    if block:
+        blocks.append((METRICS_TITLE + " (tiếp)", block))
     if commentary:
         blocks.append(("💬 Nhận xét (AI) (tiếp):",
                        ["💬 Nhận xét (AI):"] + commentary.splitlines()))
@@ -93,9 +156,9 @@ def _blocks(progress: dict, commentary: str = "") -> list[tuple[str, list[str]]]
     return blocks
 
 
-def render_text(progress: dict, commentary: str = "") -> str:
+def render_text(progress: dict, commentary: str = "", summary: dict | None = None) -> str:
     """Deterministic full report text (never truncated; see render_parts for chat sizes)."""
-    return "\n\n".join("\n".join(lines) for _, lines in _blocks(progress, commentary))
+    return "\n\n".join("\n".join(lines) for _, lines in _blocks(progress, commentary, summary))
 
 
 def _hard_split(line: str, limit: int) -> list[str]:
@@ -111,7 +174,8 @@ def _hard_split(line: str, limit: int) -> list[str]:
     return pieces
 
 
-def render_parts(progress: dict, commentary: str = "", limit: int = MAX_CHARS) -> list[str]:
+def render_parts(progress: dict, commentary: str = "", limit: int = MAX_CHARS,
+                 summary: dict | None = None) -> list[str]:
     """Split the report into chat messages of at most `limit` characters each.
 
     Splits only between groups or between lines; the header is in part 1, the disclaimer
@@ -121,7 +185,7 @@ def render_parts(progress: dict, commentary: str = "", limit: int = MAX_CHARS) -
     budget = limit - _MARKER_RESERVE
     parts: list[str] = []
     current = ""
-    for cont_title, lines in _blocks(progress, commentary):
+    for cont_title, lines in _blocks(progress, commentary, summary):
         first = True
         for raw in lines:
             for line in _hard_split(raw, budget):
@@ -224,6 +288,7 @@ def build_report(
     http_client: httpx.Client | None = None,
 ) -> dict:
     progress = core.week_progress(con, week_offset, settings)
+    summary = metrics.week_summary(con, progress["students"], week_offset)
     wanted = settings.ai if use_ai is None else bool(use_ai)
     ai_used = False
     ai_note = ""
@@ -246,11 +311,12 @@ def build_report(
     return {
         "week_start": progress["week_start"],
         "week_end": progress["week_end"],
-        "text": render_text(progress, commentary),
-        "parts": render_parts(progress, commentary),
+        "text": render_text(progress, commentary, summary),
+        "parts": render_parts(progress, commentary, summary=summary),
         "ai_used": ai_used,
         "ai_note": ai_note,
         "progress": progress,
+        "metrics": summary,
     }
 
 

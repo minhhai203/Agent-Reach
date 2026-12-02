@@ -177,7 +177,69 @@ def test_v3_upgrade_keeps_videos(tmp_path):
                 " VALUES (1,'tiktok','123','x','2026-11-10','observed','x')")
     con.commit(); con.close()
     con = db.connect(path)
-    assert con.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert con.execute("PRAGMA user_version").fetchone()[0] == 5
     assert con.execute("SELECT count(*) FROM videos").fetchone()[0] == 1
     assert con.execute("SELECT count(*) FROM video_metric_snapshots").fetchone()[0] == 0
     con.close()
+
+
+YT = "https://www.youtube.com/@lan"
+
+
+def test_weekly_report_views_comments_and_growth_per_platform(con, settings, freeze_time):
+    from video_tracker import report
+    lan = core.add_student(con, "Lan", 1, tiktok_url=TT, youtube_url=YT)
+    core.add_student(con, "Minh", 1, tiktok_url="https://www.tiktok.com/@minh")
+    other = TT + "/video/7000000000000000002"
+    # Previous week (Nov 9-15) baseline and report week (Nov 16-22) measurements.
+    observe(con, lan, vn(2026, 11, 14), {"view_count": 1000, "comment_count": 10})
+    observe(con, lan, vn(2026, 11, 17), {"view_count": 1500, "comment_count": 12})
+    observe(con, lan, vn(2026, 11, 21), {"view_count": 2300, "comment_count": 15})
+    observe(con, lan, vn(2026, 11, 21), {"view_count": 400, "comment_count": None}, video_url=other)
+    yt = {"video_key": "abc", "url": "https://www.youtube.com/watch?v=abc", "title": "t",
+          "published_date": "2026-11-18", "metrics": {"view_count": 70, "comment_count": 3}}
+    core.upsert_observed_videos(con, lan["id"], "youtube", [yt], "observed")
+    run = core.record_sync_run(con, lan["id"], "youtube", "yt-dlp", "ok", vn(2026, 11, 21),
+                               vn(2026, 11, 21), 30, 1, ["2026-11-18"], channel_url=YT)
+    metrics.record_snapshots(con, lan["id"], "youtube", [yt], vn(2026, 11, 21), run)
+    freeze_time(vn(2026, 11, 25, 9))  # report for last week
+    summary = metrics.week_summary(con, core.week_progress(con, -1, settings)["students"], -1)
+    assert (summary["week_start"], summary["week_end"]) == ("2026-11-16", "2026-11-22")
+    tiktok = summary["platforms"]["tiktok"]
+    assert tiktok["total"]["view_count"] == 2700 and tiktok["growth"]["view_count"] == 1300
+    assert tiktok["growth_known"]["view_count"] == 1  # the new video has no baseline: not counted as 0
+    assert tiktok["total"]["comment_count"] == 15 and tiktok["total_known"]["comment_count"] == 1
+    assert (tiktok["videos"], tiktok["measured"], tiktok["with_baseline"]) == (2, 2, 1)
+    text = report.build_report(con, settings, week_offset=-1)["text"]
+    assert "TikTok: 2.700 xem (+1.300), 15 bình luận (+5) · 2/2 video có số đo, 1 có mốc tuần trước" in text
+    assert "YouTube: 70 xem (chưa có mốc tuần trước), 3 bình luận (chưa có mốc tuần trước)" in text
+    assert "- Lan — TikTok: 2.700 xem (+1.300)" in text
+    assert "- 1 học viên chưa có số đo lượt xem trong tuần." in text
+    assert text.index("📈") < text.index(core.DISCLAIMER)
+    out = json.loads(_cli_json(con, settings, ["report", "--json"]))
+    assert out["metrics"]["platforms"]["youtube"]["total"]["view_count"] == 70
+    # Measurements after the reported week are not used for it.
+    observe(con, lan, vn(2026, 11, 24), {"view_count": 9999, "comment_count": 99})
+    again = metrics.week_summary(con, core.week_progress(con, -1, settings)["students"], -1)
+    assert again["platforms"]["tiktok"]["total"]["view_count"] == 2700
+
+
+def test_weekly_report_without_measurements(con, settings, freeze_time):
+    from video_tracker import report
+    freeze_time(vn(2026, 11, 18))
+    student = core.add_student(con, "Lan", 1, tiktok_url=TT)
+    core.record_video(con, student["id"], URL, "2026-11-10")
+    text = report.build_report(con, settings, week_offset=-1)["text"]
+    assert "- 1 học viên chưa có số đo lượt xem trong tuần." in text
+    assert report.metrics_lines(None) == []
+    with pytest.raises(ValueError):
+        metrics.week_summary(con, [], 1)
+
+
+def _cli_json(con, settings, argv):
+    import contextlib
+    import io
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        assert cli.main(["--db", str(settings.db), *argv]) == 0
+    return buf.getvalue()
